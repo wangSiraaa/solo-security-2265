@@ -1,0 +1,22 @@
+# 起点工作树 67d5085 上旧回收作业中断→重开的实测（修复前）
+# 复现：见 /tmp/probe/p2.py 等价步骤
+
+甲 rack-A 预约两板 board-A1 / board-A2，整架换完；乙 rack-B 单板 board-B1。
+甲 delete_volume(rack-A) 后 make_reclaim_job(job-A)，reclaim_step(count=1) 只完成一半：
+  job state = open, remaining = 1
+凭请求号 ra 查询：freed_count=1, not_yet_freed=1   （中断后可交页：仅 1 板）
+
+“上一作业以为清完”间隙：丙 holder 卷重新上载 board-A1（合法的保留/留存任务），
+  物理块 sha(A1) 由 不存在 -> live(refcount=1)。
+
+reopen_reclaim(job-A)：job state = done，放出更晚的真腾空回条 sha(A2)。
+凭同一个请求号 ra 查询（当前代码）：
+  freed_count=2, not_yet_freed=0, freed_pages=[A1, A2]
+
+但物理真相：
+  sha(A1) = live refcount=1   -> 仍被留存任务占有，不是可交容量
+  sha(A2) = 不存在            -> 真腾空
+
+结论：当前 pages_available_to_next_tenant 把“已被重新接上的 A1”错报为已腾空，
+      且重开后 freed_count=2 / not_yet_freed=0 掩盖了被占用的台位。
+      “尚待回收不可当作已经腾出的容量”被违反。
